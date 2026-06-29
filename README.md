@@ -60,12 +60,31 @@ config-agnostic:
 | --- | --- | --- | --- |
 | `OP_VAULT` | yes | — | Vault **name or ID** passed to `op --vault`. Use the ID to avoid name-resolution surprises. |
 | `OP_SERVICE_ACCOUNT_TOKEN` | yes | — | 1Password service-account token. |
-| `HOME` | recommended | inherited | An **isolated** home for `op` so it uses only the service account and never falls back to the desktop-app integration (which triggers an OS permission prompt). |
-| `OP_RESOLVER_OP_BIN` | no | `op` | Path to the `op` binary (resolved via `PATH` by default). |
-| `OP_RESOLVER_PATH` | no | `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin` | `PATH` handed to the `op` subprocess. |
+| `HOME` | recommended | inherited | Point this at a directory **without** a 1Password desktop container (see [Avoiding the macOS dialog](#avoiding-the-macos-data-access-dialog)). On a typical setup, your OpenClaw config dir (`~/.openclaw`) is a good choice. **Do not** let `op` run with your real `$HOME`. |
+| `OP_RESOLVER_OP_BIN` | no | `op` | Path to the `op` binary (resolved via the resolver's own `PATH` by default). |
+| `OP_RESOLVER_PATH` | no | `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin` | `PATH` the resolver hands to the `op` subprocess. Because this is set internally, the OpenClaw provider does **not** need to set `PATH`. |
 | `OP_RESOLVER_TIMEOUT_S` | no | `3.5` | Per-read hard timeout (seconds). |
 | `OP_RESOLVER_DEADLINE_S` | no | `4.0` | Overall budget ceiling (seconds). |
 | `OP_RESOLVER_PLACEHOLDER` | no | `1` | Set `0`/`false` to return empty instead of a placeholder on failure. |
+
+## Install
+
+Via the Homebrew tap:
+
+```sh
+brew install jodok/tap/openclaw-op-resolver
+```
+
+The formula depends on `node`. It also needs the 1Password CLI, which ships as a
+cask:
+
+```sh
+brew install --cask 1password-cli
+```
+
+The installed binary lands at `/opt/homebrew/bin/openclaw-op-resolver` (a symlink
+into the Cellar). Homebrew rewrites its shebang to an absolute `node` path, so it
+runs without needing `node` on `PATH`.
 
 ## Usage in OpenClaw
 
@@ -78,10 +97,11 @@ In `openclaw.json`, point an exec secret provider at the installed binary:
       "op": {
         "source": "exec",
         "command": "/opt/homebrew/bin/openclaw-op-resolver",
+        "allowSymlinkCommand": true,
+        "trustedDirs": ["/opt/homebrew"],
         "env": {
           "OP_VAULT": "<your-vault-id>",
-          "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
-          "HOME": "/path/to/isolated/op-home"
+          "HOME": "/Users/<you>/.openclaw"
         },
         "passEnv": ["OP_SERVICE_ACCOUNT_TOKEN"],
         "jsonOnly": true
@@ -93,15 +113,38 @@ In `openclaw.json`, point an exec secret provider at the installed binary:
 
 Then reference secrets as `{ "source": "exec", "provider": "op", "id": "item/field" }`.
 
-## Install
+Notes on the config above:
 
-Via the Homebrew tap:
+- **`allowSymlinkCommand: true`** — required because the Homebrew `bin` entry is a
+  symlink into the Cellar; OpenClaw refuses to exec a symlinked command otherwise.
+- **`trustedDirs: ["/opt/homebrew"]`** — defense in depth: the symlink-resolved
+  command must live under Homebrew, so the entry can't be repointed elsewhere.
+- **no `PATH`** — not needed. The shebang is an absolute `node` path and the
+  resolver locates `op` via its own internal `PATH` (`OP_RESOLVER_PATH`). OpenClaw
+  builds the child environment from **only** `passEnv` + `env` (it does not inherit
+  the gateway's environment), so if you fork this with a relative `#!/usr/bin/env
+  node` shebang you would need to provide `PATH` yourself.
+- **`HOME`** — set to a directory without a 1Password desktop container (here,
+  `~/.openclaw`). See below.
+- **`OP_SERVICE_ACCOUNT_TOKEN`** comes in via `passEnv` from the gateway
+  environment; keep it out of the config file.
 
-```sh
-brew install jodok/tap/openclaw-op-resolver
-```
+## Avoiding the macOS data-access dialog
 
-This pulls in `node` and `1password-cli` as dependencies.
+On macOS, `op` **unconditionally** reads
+`$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/.../settings.json` on
+every invocation to detect the 1Password desktop app — there is no flag to disable
+this probe (`OP_BIOMETRIC_UNLOCK_ENABLED=false`, `OP_CACHE=false`, and
+`OP_NO_AUTO_SIGNIN` do **not**). If `$HOME` is your real home, that container
+exists, so the process reads into 1Password's data and macOS shows the system
+dialog **"<app> would like to access data from other apps"** — on every gateway
+restart.
+
+The fix is to give `op` a `HOME` that has no such container. Your OpenClaw config
+dir (`~/.openclaw`) works well and avoids creating a throwaway directory; `op`
+then finds no desktop settings, skips the integration entirely, and uses the
+service-account token only. (It writes its minimal state under
+`$HOME/.config/op/`.)
 
 ## Quick test
 
