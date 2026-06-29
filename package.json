@@ -1,0 +1,23 @@
+{
+  "name": "openclaw-op-resolver",
+  "version": "1.0.0",
+  "description": "1Password (op) secret resolver for OpenClaw's exec secret-provider protocol — never blocks gateway startup.",
+  "type": "module",
+  "bin": {
+    "openclaw-op-resolver": "bin/openclaw-op-resolver"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin/openclaw-op-resolver",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "author": "Jodok Batlogg",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jodok/openclaw-op-resolver.git"
+  }
+}

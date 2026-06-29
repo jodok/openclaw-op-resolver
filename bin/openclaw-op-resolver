@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+
+// openclaw-op-resolver — a 1Password (op) secret resolver for OpenClaw's
+// `source: exec` secret provider protocol.
+//
+// It reads a JSON request {protocolVersion:1, ids:["item/field", ...]} on stdin
+// and writes {protocolVersion:1, values:{}, errors:{}} on stdout, resolving each
+// id from a 1Password vault via the `op` CLI and a service-account token.
+//
+// DESIGN GOAL: never block OpenClaw gateway startup. The gateway kills this exec
+// provider after ~5s for the WHOLE request and ABORTS startup if any required
+// secret resolves to an empty/non-string value ("required secrets are
+// unavailable"). 1Password service accounts also have a per-token rate limit that
+// a crash-loop can exhaust, after which `op` returns "Too many requests" for an
+// extended period. To stay robust:
+//   * reads run in PARALLEL, each bounded by a short hard timeout
+//   * on any op failure we return a NON-EMPTY placeholder (empty is rejected by
+//     the gateway) so startup proceeds; only that one channel/provider degrades
+//   * results always go in "values", never "errors"
+// Once op recovers, restart the gateway to load real values. No disk cache.
+//
+// Configuration (all via environment, so the binary stays config-agnostic):
+//   OP_VAULT                  (required) vault name or ID passed to `op --vault`
+//   OP_SERVICE_ACCOUNT_TOKEN  (required) 1Password service-account token
+//   HOME                      isolated home for `op` (avoids desktop-app fallback)
+//   OP_RESOLVER_OP_BIN        path to the `op` binary (default: "op" via PATH)
+//   OP_RESOLVER_PATH          PATH handed to the `op` subprocess
+//   OP_RESOLVER_TIMEOUT_S     per-read hard timeout in seconds (default 3.5)
+//   OP_RESOLVER_DEADLINE_S    overall budget ceiling in seconds (default 4.0)
+//   OP_RESOLVER_PLACEHOLDER   "0"/"false" to return empty instead of a placeholder
+
+import { execFile } from "node:child_process";
+
+const OP_BIN = process.env.OP_RESOLVER_OP_BIN || "op";
+const OP_VAULT = process.env.OP_VAULT;
+const OP_PATH =
+  process.env.OP_RESOLVER_PATH ||
+  "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+const DEADLINE_S = Number(process.env.OP_RESOLVER_DEADLINE_S ?? "4.0");
+const TIMEOUT_S = Number(process.env.OP_RESOLVER_TIMEOUT_S ?? "3.5");
+const PLACEHOLDER_ENABLED = !["0", "", "false"].includes(
+  process.env.OP_RESOLVER_PLACEHOLDER ?? "1"
+);
+
+const note = (msg) => process.stderr.write(`[op-resolver] ${msg}\n`);
+
+function readStdin() {
+  return new Promise((resolve, reject) => {
+    let input = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => { input += chunk; });
+    process.stdin.on("end", () => resolve(input));
+    process.stdin.on("error", reject);
+  });
+}
+
+function parseId(id) {
+  if (typeof id !== "string" || id.includes("\n")) return null;
+  const parts = id.split("/").filter(Boolean);
+  if (parts.length !== 2) return null;
+  const [item, field] = parts;
+  if (!item || !field || item === "." || item === ".." || field === "." || field === "..") {
+    return null;
+  }
+  return { item, field };
+}
+
+function opRead({ item, field }) {
+  return new Promise((resolve, reject) => {
+    if (!OP_VAULT) {
+      reject(new Error("OP_VAULT is not configured"));
+      return;
+    }
+    const env = {
+      HOME: process.env.HOME,
+      OP_SERVICE_ACCOUNT_TOKEN: process.env.OP_SERVICE_ACCOUNT_TOKEN,
+      PATH: OP_PATH
+    };
+    const timeoutMs = Math.min(TIMEOUT_S, DEADLINE_S) * 1000;
+    execFile(
+      OP_BIN,
+      ["item", "get", item, "--vault", OP_VAULT, "--fields", `label=${field}`, "--reveal"],
+      { env, timeout: timeoutMs, killSignal: "SIGKILL" },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (error.killed) {
+            reject(new Error(`timed out after ${timeoutMs / 1000}s`));
+          } else {
+            reject(new Error((stderr || stdout || error.message || "op read failed").trim()));
+          }
+          return;
+        }
+        resolve(stdout.trim());
+      }
+    );
+  });
+}
+
+// Gateway rejects empty values for required secrets, so return a non-empty
+// placeholder to let startup proceed (unless explicitly disabled).
+function fallback(id, reason) {
+  if (PLACEHOLDER_ENABLED) {
+    note(`${id}: ${reason}; returned non-empty placeholder so startup proceeds`);
+    return `__openclaw_unresolved__${id.replaceAll("/", "_")}__`;
+  }
+  note(`${id}: ${reason}; returned empty`);
+  return "";
+}
+
+const response = { protocolVersion: 1, values: {}, errors: {} };
+
+try {
+  const request = JSON.parse(await readStdin());
+  if (request?.protocolVersion !== 1 || !Array.isArray(request.ids)) {
+    throw new Error("invalid OpenClaw secret provider request");
+  }
+
+  // Fire all op reads in parallel; total wall time ~= the slowest single read.
+  await Promise.all(request.ids.map(async (id) => {
+    const ref = parseId(id);
+    if (!ref) {
+      response.values[id] = fallback(id, "id must use item/field syntax");
+      return;
+    }
+    try {
+      response.values[id] = await opRead(ref);
+    } catch (err) {
+      response.values[id] = fallback(id, `op read failed (${err.message})`);
+    }
+  }));
+} catch (error) {
+  note(`__request: ${error instanceof Error ? error.message : "request failed"}`);
+}
+
+process.stdout.write(`${JSON.stringify(response)}\n`);
