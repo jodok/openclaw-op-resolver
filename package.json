@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "1Password (op) secret resolver for OpenClaw's exec secret-provider protocol — never blocks gateway startup.",
   "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "bin": {
     "openclaw-op-resolver": "bin/openclaw-op-resolver"
   },

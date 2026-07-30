@@ -1,5 +1,11 @@
 # openclaw-op-resolver
 
+[![CI](https://github.com/jodok/openclaw-op-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/jodok/openclaw-op-resolver/actions/workflows/ci.yml)
+
+An independent, MIT-licensed integration for the OpenClaw and 1Password
+communities. It is maintained for real OpenClaw deployments that use
+1Password service accounts.
+
 A [1Password](https://developer.1password.com/docs/cli/) (`op`) secret resolver
 for [OpenClaw](https://openclaw.ai)'s `source: exec` secret-provider protocol.
 
@@ -152,6 +158,21 @@ service-account token only. (It writes its minimal state under
 echo '{"protocolVersion":1,"ids":["telegram/botToken"]}' \
   | OP_VAULT=<vault-id> OP_SERVICE_ACCOUNT_TOKEN=<token> openclaw-op-resolver
 ```
+
+## Development
+
+The project has no runtime npm dependencies. Run its integration-style test
+suite with a recent supported Node.js release:
+
+```sh
+npm test
+```
+
+The tests use a local stand-in for the `op` executable. They never contact
+1Password and never require a service-account token.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and
+[SECURITY.md](SECURITY.md) for responsible disclosure.
 
 ## License
 
